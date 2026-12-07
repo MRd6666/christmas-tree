@@ -341,6 +341,7 @@ body:not(.viewer) #btnWish,body:not(.viewer) #btnDecorate{display:none}
   background:linear-gradient(160deg,rgba(255,210,122,.16),rgba(255,140,90,.06));border:1px solid rgba(255,210,122,.35)}
 .sp-done.show{display:block;animation:fadeUp .5s both}
 .sp-done b{color:var(--gold)}
+.sp-done input{width:100%;margin-top:8px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:rgba(0,0,0,.28);color:#ffe9bd;font-size:12.5px;word-break:break-all}
 .sp-tip{margin-top:12px;font-size:12px;line-height:1.75;color:rgba(247,240,227,.5)}
 
 /* ---------- 收礼开场 ---------- */
@@ -476,7 +477,7 @@ body:not(.viewer) #btnWish,body:not(.viewer) #btnDecorate{display:none}
   <div class="sheet" role="dialog" aria-label="保存并分享">
     <button class="sp-x" id="spClose" aria-label="关闭">×</button>
     <h3>保存并送出这棵树</h3>
-    <div class="sp-sub">会生成一个新的网页文件，里面保存了你挂好的挂件、照片和贺卡。TA 打开后会先看到一份礼物，轻触打开就能看到你装扮好的圣诞树。</div>
+    <div class="sp-sub">会生成一个专属链接，里面保存了你挂好的挂件、灯效和贺卡。复制链接发到微信，TA 点开就能看到你装扮好的圣诞树。</div>
     <div class="sp-stats" id="spStats"></div>
     <div class="sp-row">
       <label class="sp-f">收礼人<input id="fTo" maxlength="20" autocomplete="off"></label>
@@ -489,10 +490,10 @@ body:not(.viewer) #btnWish,body:not(.viewer) #btnDecorate{display:none}
     </div>
     <div class="sp-actions">
       <button class="sp-btn" id="fPreview">预览贺卡</button>
-      <button class="sp-btn primary" id="fSave">生成礼物文件</button>
+      <button class="sp-btn primary" id="fSave">生成分享链接</button>
     </div>
     <div class="sp-done" id="spDone"></div>
-    <div class="sp-tip">小提示：照片只存在这个文件里，不会上传到任何地方。请让 TA 用电脑或手机浏览器（Safari / Chrome 等）打开文件；在微信里直接点开通常只能预览，动画和音乐不会运行。</div>
+    <div class="sp-tip">小提示：链接里保存了挂件、灯效和贺卡，直接发到微信就能传播。照片放不进链接，对方打开后看不到你上传的照片；音乐要点一下才会响。</div>
   </div>
 </div>
 
@@ -512,9 +513,40 @@ body:not(.viewer) #btnWish,body:not(.viewer) #btnDecorate{display:none}
 (function(){
 'use strict';
 
-/* 启动时先记下页面原始源码（用于「保存分享」时生成新文件），以及已保存的装饰数据 */
+/* 启动时先记下页面原始源码，以及已保存的装饰数据（文件内嵌，或链接 #g= 参数） */
 const PRISTINE = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
-const SAVED = (window.__XMAS_SAVED__ && typeof window.__XMAS_SAVED__ === 'object') ? window.__XMAS_SAVED__ : null;
+function objToB64(obj){
+  const json = JSON.stringify(obj);
+  let bin = '';
+  try {
+    const bytes = new TextEncoder().encode(json);
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  } catch(e){ bin = unescape(encodeURIComponent(json)); }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function b64ToObj(s){
+  let b64 = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  const bin = atob(b64);
+  try {
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+  } catch(e){
+    return JSON.parse(decodeURIComponent(escape(bin)));
+  }
+}
+function decodeGiftLink(){
+  try {
+    const m = (location.hash || '').match(/^#g=([A-Za-z0-9\-_]+={0,2})$/);
+    if (!m) return null;
+    const obj = b64ToObj(m[1]);
+    if (!obj || typeof obj !== 'object' || obj.v !== 2) return null;
+    return obj;
+  } catch(e){ return null; }
+}
+const HASH_SAVED = decodeGiftLink();
+const SAVED = HASH_SAVED || ((window.__XMAS_SAVED__ && typeof window.__XMAS_SAVED__ === 'object') ? window.__XMAS_SAVED__ : null);
 
 /* ======================== 配置合并 ======================== */
 const USER = (typeof CONFIG !== 'undefined' && CONFIG) ? CONFIG : {};
@@ -1791,15 +1823,14 @@ function exportablePhotos(){ return photos.filter(p => /^data:image\//.test(p.fu
 function fmtSize(n){ return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
 function renderStats(){
   const orns = state.orns.filter(o => !o.photo).length, hungP = state.orns.filter(o => o.photo).length;
-  const est = PRISTINE.length + exportablePhotos().reduce((a, p) => a + p.full.length, 0) + 2000;
-  const bad = photos.length - exportablePhotos().length;
+  const linkLen = shareBaseUrl().length + 3 + objToB64(buildLinkData()).length;
   const parts = [
     `<span>${state.star ? '✦ 树顶星已挂' : '✧ 还没挂树顶星'}</span>`,
     `<span>挂件 ${orns} 个</span>`,
     `<span>照片 ${hungP}/${photos.length} 张在树上</span>`,
-    `<span>文件约 ${fmtSize(est)}</span>`
+    `<span>链接约 ${linkLen} 字符</span>`
   ];
-  if (bad) parts.push(`<span class="warn">${bad} 张预置照片无法打包</span>`);
+  if (hungP || photos.length) parts.push('<span class="warn">照片放不进链接，对方看不到照片</span>');
   if (!state.star && !state.orns.length) parts.push('<span class="warn">树上还空着哦</span>');
   $('#spStats').innerHTML = parts.join('');
 }
@@ -1840,16 +1871,40 @@ function downloadFile(name, text){
   const a = document.createElement('a'); a.href = url; a.download = name; a.rel = 'noopener'; a.style.display = 'none';
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
-function saveGift(){
+function buildLinkData(){
+  const data = { v: 2, savedAt: Date.now(), mode: state.mode, star: !!state.star, photos: [], orns: [],
+    card: { recipientName: cfg.recipientName, senderName: cfg.senderName, cardMessage: cfg.cardMessage, title: cfg.topTitle.title, subtitle: cfg.topTitle.subtitle } };
+  for (const o of state.orns){
+    if (o.photo) continue; /* 照片放不进链接，只同步普通挂件 */
+    data.orns.push({ t: o.type, h: +o.h.toFixed(4), a: +((((o.ang % TAU) + TAU) % TAU).toFixed(4)) });
+  }
+  return data;
+}
+function shareBaseUrl(){
+  if (location.protocol === 'http:' || location.protocol === 'https:') return location.href.split('#')[0];
+  return 'https://mrd6666.github.io/christmas-tree/upload.html';
+}
+async function copyText(t){
+  try { await navigator.clipboard.writeText(t); return true; } catch(e){}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = t; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;opacity:0';
+    document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
+    const ok = document.execCommand('copy'); ta.remove(); return !!ok;
+  } catch(e){ return false; }
+}
+async function saveGift(){
   readFields();
-  const html = buildExport();
-  const safe = cfg.recipientName.replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 20) || 'TA';
-  const name = '给' + safe + '的圣诞树.html';
-  try { downloadFile(name, html); }
-  catch(e){ toast('保存失败了，换个浏览器试试（推荐 Chrome / Safari）', 3200); return; }
+  const code = objToB64(buildLinkData());
+  const link = shareBaseUrl() + '#g=' + code;
+  try { history.replaceState(null, '', '#g=' + code); } catch(e){}
+  const ok = await copyText(link);
   const d = $('#spDone');
-  d.innerHTML = `✓ 已生成 <b></b>（约 ${fmtSize(html.length)}）<br>在浏览器的「下载」里能找到它，直接把这个文件发给 TA 就好。`;
-  d.querySelector('b').textContent = '「' + name + '」';
+  d.innerHTML = `<b>${ok ? '✓ 链接已复制' : '链接已生成，点一下输入框全选复制'}：</b><br><input id="spLink" readonly value=""><br>发到微信里，TA 点开链接就能看到你装扮好的圣诞树。`;
+  const inp = d.querySelector('#spLink');
+  inp.value = link;
+  inp.addEventListener('click', () => { inp.select(); inp.setSelectionRange(0, link.length); });
+  inp.addEventListener('focus', () => { inp.select(); });
   d.classList.add('show'); Sound.fanfare();
   burst(W / 2, H * .3, 30, { min: 80, max: 260 });
 }
